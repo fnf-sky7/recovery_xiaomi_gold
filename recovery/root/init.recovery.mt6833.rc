@@ -140,17 +140,19 @@ on property:wifi.driver.ready=true
     chown 1010:1010 /tmp/recovery/sockets
 
 on property:sys.aera.wlan.up=1
-    exec u:r:recovery:s0 root root -- /system/bin/sh -c "if [ -c /dev/wmtWifi ]; then echo -n 1 > /dev/wmtWifi; fi"
     mkdir /tmp/recovery 0777 root root
     mkdir /tmp/recovery/sockets 0777 root root
     chmod 0777 /tmp/recovery
     chmod 0777 /tmp/recovery/sockets
     chown 1010:1010 /tmp/recovery/sockets
-    wait /sys/class/net/wlan0 10
+    exec u:r:recovery:s0 root root -- /system/bin/sh -c "if [ ! -s /tmp/recovery/wpa_supplicant.conf ]; then cp /vendor/etc/wifi/wpa_supplicant.conf /tmp/recovery/wpa_supplicant.conf 2>/dev/null || printf 'ctrl_interface=/tmp/recovery/sockets\nupdate_config=1\npmf=1\nsae_pwe=2\n' > /tmp/recovery/wpa_supplicant.conf; chmod 0660 /tmp/recovery/wpa_supplicant.conf; chown 1010:1010 /tmp/recovery/wpa_supplicant.conf; fi; for rf in /sys/class/rfkill/rfkill*; do grep -qx wlan $rf/type 2>/dev/null && echo 0 > $rf/soft 2>/dev/null; done; if [ -c /dev/wmtWifi ]; then echo -n 1 > /dev/wmtWifi; fi"
+    wait /sys/class/net/wlan0 15
+    exec u:r:recovery:s0 root root -- /system/bin/sh -c "toybox ifconfig wlan0 up 2>/dev/null || ip link set wlan0 up 2>/dev/null"
+    setprop wifi.driver.ready true
     start wpa_supplicant
     setprop sys.aera.wlan.up 0
 
-service wpa_supplicant /system/bin/wpa_supplicant -Dnl80211 -iwlan0 -c/vendor/etc/wifi/wpa_supplicant.conf -O/tmp/recovery/sockets -dd
+service wpa_supplicant /system/bin/wpa_supplicant -Dnl80211 -iwlan0 -c/tmp/recovery/wpa_supplicant.conf -O/tmp/recovery/sockets -dd
     user root
     group root wifi inet keystore net_admin
     disabled

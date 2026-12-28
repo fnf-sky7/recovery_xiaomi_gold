@@ -30,11 +30,28 @@ chown system system /sys/class/leds/mt6360_flash_ch1/brightness 2>/dev/null
 chown system system /sys/class/leds/mt6360_flash_ch2/brightness 2>/dev/null
 
 # 2. Ensure DLKM partitions and NVRAM directories are mounted
+slot=$(getprop ro.boot.slot_suffix 2>/dev/null)
 mkdir -p /system_dlkm /vendor_dlkm /mnt/vendor/nvdata /mnt/vendor/nvcfg /nvdata /nvcfg /data/nvram 2>/dev/null
-mount -t erofs -o ro /dev/block/mapper/system_dlkm /system_dlkm 2>/dev/null || mount -t erofs -o ro /dev/block/dm-5 /system_dlkm 2>/dev/null
-mount -t erofs -o ro /dev/block/mapper/vendor_dlkm /vendor_dlkm 2>/dev/null || mount -t erofs -o ro /dev/block/dm-8 /vendor_dlkm 2>/dev/null
-mount -t ext4 -o ro /dev/block/by-name/nvdata /mnt/vendor/nvdata 2>/dev/null
-mount -t ext4 -o ro /dev/block/by-name/nvcfg /mnt/vendor/nvcfg 2>/dev/null
+mount_dlkm() {
+    name="$1"
+    target="$2"
+    fallback_dm="$3"
+    for dev in "/dev/block/mapper/${name}${slot}" "/dev/block/mapper/${name}" "$fallback_dm"; do
+        [ -b "$dev" ] || continue
+        if mount -t erofs -o ro "$dev" "$target" 2>/dev/null || mount -t ext4 -o ro "$dev" "$target" 2>/dev/null; then
+            return 0
+        fi
+    done
+    return 1
+}
+mount_dlkm system_dlkm /system_dlkm /dev/block/dm-5
+mount_dlkm vendor_dlkm /vendor_dlkm /dev/block/dm-8
+for i in 1 2 3; do
+    mountpoint -q /mnt/vendor/nvdata 2>/dev/null || mount -t ext4 -o ro /dev/block/by-name/nvdata /mnt/vendor/nvdata 2>/dev/null
+    mountpoint -q /mnt/vendor/nvcfg 2>/dev/null || mount -t ext4 -o ro /dev/block/by-name/nvcfg /mnt/vendor/nvcfg 2>/dev/null
+    [ -d /mnt/vendor/nvdata/APCFG ] && break
+    sleep 0.5
+done
 mount --bind /mnt/vendor/nvdata /nvdata 2>/dev/null
 mount --bind /mnt/vendor/nvcfg /nvcfg 2>/dev/null
 mount --bind /mnt/vendor/nvdata /data/nvram 2>/dev/null
@@ -75,14 +92,14 @@ chown wifi wifi /dev/wmtWifi 2>/dev/null
 setprop vendor.wmt.driver.loaded 1
 
 # 5. Wait for wmt_loader to bring connsys up
-for i in $(seq 1 30); do
+for i in $(seq 1 40); do
     if [ "$(getprop vendor.connsys.driver.ready)" = "yes" ]; then
         break
     fi
     sleep 0.5
 done
 
-# Load Wi-Fi driver
+# Load Wi-Fi driver (idempotent if init already loaded it)
 insmod /vendor_dlkm/lib/modules/wmt_chrdev_wifi.ko 2>/dev/null || insmod $moddir/wmt_chrdev_wifi.ko 2>/dev/null
 insmod /vendor_dlkm/lib/modules/wlan_drv_gen4m_6833.ko 2>/dev/null || insmod $moddir/wlan_drv_gen4m_6833.ko 2>/dev/null
 
@@ -106,31 +123,45 @@ fi
 chmod 0666 /dev/wmtWifi 2>/dev/null
 chown wifi wifi /dev/wmtWifi 2>/dev/null
 
-# Run wlan_assistant once to inject NVRAM calibration
-if [ -x /vendor/bin/wlan_assistant ]; then
+# Run wlan_assistant only if init has not already started it, to avoid NVRAM calibration race
+if [ -x /vendor/bin/wlan_assistant ] && ! pidof wlan_assistant >/dev/null 2>&1; then
     /vendor/bin/wlan_assistant &
-    sleep 1
+    sleep 2
 fi
+
+# Unblock Wi-Fi rfkill if soft-blocked
+for rf in /sys/class/rfkill/rfkill*; do
+    [ -d "$rf" ] || continue
+    if [ "$(cat "$rf/type" 2>/dev/null)" = "wlan" ]; then
+        echo 0 > "$rf/soft" 2>/dev/null
+    fi
+done
 
 # Turn Wi-Fi subsystem power ON via WMT char dev
 if [ -c /dev/wmtWifi ]; then
     echo -n 1 > /dev/wmtWifi
 fi
 
-# Wait for wlan0 netdevice to appear in sysfs (up to 10s)
-for i in $(seq 1 100); do
-    if [ "$i" = "50" ] && [ -c /dev/wmtWifi ]; then
-        echo -n 1 > /dev/wmtWifi
+# Wait for wlan0 netdevice to appear in sysfs (up to 15s, retrying power-on)
+mkdir -p /tmp/recovery/sockets
+if [ ! -s /tmp/recovery/wpa_supplicant.conf ]; then
+    if [ -f /vendor/etc/wifi/wpa_supplicant.conf ]; then
+        cp /vendor/etc/wifi/wpa_supplicant.conf /tmp/recovery/wpa_supplicant.conf 2>/dev/null
+    else
+        printf 'ctrl_interface=/tmp/recovery/sockets\nupdate_config=1\npmf=1\nsae_pwe=2\n' > /tmp/recovery/wpa_supplicant.conf
+    fi
+fi
+chown -R 1010:1010 /tmp/recovery 2>/dev/null
+chmod 0777 /tmp/recovery 2>/dev/null
+chmod 0777 /tmp/recovery/sockets 2>/dev/null
+chmod 0660 /tmp/recovery/wpa_supplicant.conf 2>/dev/null
+
+for i in $(seq 1 150); do
+    if [ "$i" = "50" ] || [ "$i" = "100" ]; then
+        [ -c /dev/wmtWifi ] && echo -n 1 > /dev/wmtWifi
     fi
     if [ -d /sys/class/net/wlan0 ]; then
-        mkdir -p /tmp/recovery/sockets
-        if [ ! -f /tmp/recovery/wpa_supplicant.conf ]; then
-            printf 'ctrl_interface=/tmp/recovery/sockets\nupdate_config=1\npmf=1\nsae_pwe=2\n' > /tmp/recovery/wpa_supplicant.conf
-        fi
-        chown -R 1010:1010 /tmp/recovery 2>/dev/null
-        chmod 0775 /tmp/recovery 2>/dev/null
-        chmod 0775 /tmp/recovery/sockets 2>/dev/null
-        chmod 0660 /tmp/recovery/wpa_supplicant.conf 2>/dev/null
+        toybox ifconfig wlan0 up 2>/dev/null || ip link set wlan0 up 2>/dev/null
         setprop wifi.driver.ready true
         break
     fi

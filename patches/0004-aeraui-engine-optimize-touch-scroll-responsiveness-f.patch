@@ -4,25 +4,26 @@ Date: Tue, 1 Dec 2026 15:20:34 +0530
 Subject: [PATCH 4/4] aeraui: engine: optimize touch scroll responsiveness for
  120Hz
 
-Increase pointer scroll throw to 12 and lower scroll limit to 4 for
-buttery smooth 120Hz touch tracking and fluid scrolling.
+Keep pointer scroll throw at 4% (higher values increase slowdown/friction in
+LVGL), lower scroll limit to 3px for faster scroll pickup, and lower long press
+threshold to 350ms for snappier 120Hz touch response.
 
 Signed-off-by: ayusc <ayuschatterjee2003@gmail.com>
 ---
- aeraui/core/engine.cpp | 3 ++-
- 1 file changed, 2 insertions(+), 1 deletion(-)
+ aeraui/core/engine.cpp | 2 ++
+ 1 file changed, 2 insertions(+)
 
 diff --git a/aeraui/core/engine.cpp b/aeraui/core/engine.cpp
 index 01dd21e..08e6be9 100644
 --- a/aeraui/core/engine.cpp
 +++ b/aeraui/core/engine.cpp
-@@ -350,7 +350,8 @@ public:
+@@ -350,7 +350,9 @@ public:
      /* LVGL's default 10% momentum decay feels abrupt with our normalized
       * velocity history. Four percent keeps the release natural while the
       * averaging in lv_indev prevents the old slingshot acceleration. */
--    lv_indev_set_scroll_throw(pointer_device_, 4);
-+    lv_indev_set_scroll_throw(pointer_device_, 12);
-+    lv_indev_set_scroll_limit(pointer_device_, 4);
+     lv_indev_set_scroll_throw(pointer_device_, 4);
++    lv_indev_set_scroll_limit(pointer_device_, 3);
++    lv_indev_set_long_press_time(pointer_device_, 350);
  
      mouse_device_ = lv_indev_create();
      if (!mouse_device_) { Shutdown(); return false; }
